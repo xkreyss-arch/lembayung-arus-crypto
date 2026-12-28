@@ -60,14 +60,38 @@ def log(msg):
 
 
 def http_json(url, payload=None, key=None, timeout=30):
-    data = json.dumps(payload).encode() if payload is not None else None
-    headers = {"Content-Type": "application/json", "User-Agent": "lembayung-arus/1.0"}
+    """JSON over curl: urllib connections to both venues drop often here."""
+    args = ["curl", "-sS", "--http1.1", "-w", "\n%{http_code}",
+            "-H", "Content-Type: application/json"]
     if key:
-        headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(url, data=data, headers=headers,
-                                 method="POST" if data else "GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode())
+        args += ["-H", f"Authorization: Bearer {key}"]
+    if payload is not None:
+        args += ["-X", "POST", "-d", json.dumps(payload)]
+    args.append(url)
+    last = None
+    for attempt in range(3):
+        out = subprocess.run(args, capture_output=True, text=True, timeout=timeout + 10)
+        body, _, code = out.stdout.rpartition("\n")
+        try:
+            parsed = json.loads(body)
+        except Exception:
+            last = RuntimeError(f"bad JSON from {url}: {body[:200]}")
+            time.sleep(2 + attempt * 3)
+            continue
+        if code.startswith("2"):
+            return parsed
+        if code in ("429", "503") and attempt < 2:
+            time.sleep(5 + attempt * 5)
+            continue
+        raise HttpError(int(code or 0), body)
+    raise last
+
+
+class HttpError(Exception):
+    def __init__(self, code, body):
+        super().__init__(f"HTTP {code}: {body[:300]}")
+        self.code = code
+        self.body = body
 
 
 class Venue:
@@ -136,9 +160,8 @@ class Venue:
         }
         try:
             result = http_json(API + "/v1/orders", payload, key=self.key)
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode(errors="replace")[:300]
-            log(f"order {tag} {side} {symbol} qty={payload['qty']} HTTP {exc.code}: {body}")
+        except HttpError as exc:
+            log(f"order {tag} {side} {symbol} qty={payload['qty']} {exc}")
             return None
         order = result.get("order", result)
         log(f"order {tag} {side} {symbol} qty={payload['qty']} "
