@@ -31,16 +31,16 @@ import json
 import os
 import time
 import urllib.error
+import subprocess
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 API = os.environ.get("PREDICTED_API_URL", "https://api.predicted.gg").rstrip("/")
 HL = "https://api.hyperliquid.xyz/info"
-UNIVERSE = [
-    "ZEC", "BTC", "ETH", "SOL", "XRP", "DOGE", "HYPE", "ADA", "LINK",
-    "AVAX", "NEAR", "SUI", "LTC", "BCH", "AAVE", "UNI", "TAO", "INJ",
-]
+# Only these nine perpetuals are listed on predicted.gg (verified live
+# against /v1/instruments); spot names beyond them cannot be shorted.
+UNIVERSE = ["ZEC", "BTC", "ETH", "SOL", "XRP", "DOGE", "HYPE", "NEAR", "AAVE"]
 GROSS_TARGET = 3.0          # total notional / equity
 MAX_NAMES = 3
 CHUNK_FRAC = 0.22           # max opening order notional / equity
@@ -108,7 +108,21 @@ class Venue:
         save_state(self.state)
         return f"mf1.{self.commit8}.{self.state['counter']}"
 
+    def increments(self):
+        if not hasattr(self, "_inc"):
+            raw = http_json(API + "/v1/instruments?asset_class=crypto"
+                            "&instrument_type=perp&limit=200", key=self.key)
+            self._inc = {r["symbol"]: float(r["qty_increment"])
+                         for r in raw.get("items", [])}
+        return self._inc
+
     def send(self, symbol, side, qty, effect):
+        inc = self.increments().get(symbol)
+        if inc:
+            qty = int(qty / inc) * inc
+        if qty <= 0:
+            log(f"skip {symbol}: qty below increment")
+            return None
         tag = self.next_tag()
         payload = {
             "client_order_id": tag,
@@ -183,8 +197,18 @@ def candle_closes(coin, hours=72):
     payload = {"type": "candleSnapshot",
                "req": {"coin": coin, "interval": "1h",
                        "startTime": now_ms - hours * 3600_000, "endTime": now_ms}}
-    rows = http_json(HL, payload)
-    return [float(r["c"]) for r in rows]
+    for attempt in range(3):
+        out = subprocess.run(
+            ["curl", "-sS", "--http1.1", "-X", "POST", HL,
+             "-H", "Content-Type: application/json", "-d", json.dumps(payload)],
+            capture_output=True, text=True, timeout=30)
+        try:
+            rows = json.loads(out.stdout)
+            return [float(r["c"]) for r in rows]
+        except Exception:
+            if attempt == 2:
+                raise
+            time.sleep(2 + attempt * 3)
 
 
 def momentum_board():
