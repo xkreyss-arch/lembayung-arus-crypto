@@ -91,7 +91,10 @@ class Venue:
 
     def positions(self):
         raw = http_json(API + "/v1/positions", key=self.key)
-        rows = raw.get("positions", raw) if isinstance(raw, dict) else raw
+        if isinstance(raw, dict):
+            rows = raw.get("items") or raw.get("positions") or []
+        else:
+            rows = raw
         out = {}
         for row in rows or []:
             symbol = row.get("symbol", "")
