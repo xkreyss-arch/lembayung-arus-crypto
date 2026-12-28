@@ -49,7 +49,7 @@ TRAIL_ARM = 0.008           # split peak that arms the trailing lock
 TRAIL_GIVEBACK = 0.006      # give-back from peak that locks flat
 DRAWDOWN_GUARD = -0.018     # split return that forces flat for the split
 MIN_SCORE = 0.003           # blended momentum needed to open
-TICK_SECONDS = 240
+TICK_SECONDS = 180
 DEADLINE = datetime(2027, 1, 4, 21, 54, tzinfo=timezone.utc)
 HERE = Path(__file__).resolve().parent
 
@@ -264,7 +264,7 @@ def tick(venue, state):
         f"peak={state['split_peak']*100:.3f}% positions="
         f"{ {s: round(p['qty'], 6) for s, p in positions.items()} }")
 
-    near_boundary = (now.hour == 23 and now.minute >= 50)
+    near_boundary = (now.hour == 23 and now.minute >= 55)
     near_deadline = (DEADLINE - now).total_seconds() < 20 * 60
     if near_boundary or near_deadline:
         flatten(venue, "split boundary" if near_boundary else "deadline")
