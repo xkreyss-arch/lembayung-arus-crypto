@@ -69,7 +69,7 @@ def http_json(url, payload=None, key=None, timeout=30):
         args += ["-X", "POST", "-d", json.dumps(payload)]
     args.append(url)
     last = None
-    for attempt in range(3):
+    for attempt in range(2):
         out = subprocess.run(args, capture_output=True, text=True, timeout=timeout + 10)
         body, _, code = out.stdout.rpartition("\n")
         try:
@@ -220,18 +220,18 @@ def candle_closes(coin, hours=72):
     payload = {"type": "candleSnapshot",
                "req": {"coin": coin, "interval": "1h",
                        "startTime": now_ms - hours * 3600_000, "endTime": now_ms}}
-    for attempt in range(3):
+    for attempt in range(2):
         out = subprocess.run(
             ["curl", "-sS", "--http1.1", "-X", "POST", HL,
              "-H", "Content-Type: application/json", "-d", json.dumps(payload)],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, timeout=12)
         try:
             rows = json.loads(out.stdout)
             return [float(r["c"]) for r in rows]
         except Exception:
-            if attempt == 2:
+            if attempt == 1:
                 raise
-            time.sleep(2 + attempt * 3)
+            time.sleep(2)
 
 
 def momentum_board():
@@ -249,6 +249,19 @@ def momentum_board():
             return closes[-1] / closes[-1 - h] - 1.0
         score = 0.5 * ret(6) + 0.3 * ret(24) + 0.2 * ret(48)
         board.append((coin, score, closes[-1]))
+    if len(board) < 4:
+        # Candle endpoint is rate-limited: fall back to one bulk call and
+        # rank by day change, which keeps the bot responsive for guards.
+        try:
+            meta, ctxs = http_json(HL, {"type": "metaAndAssetCtxs"})
+            have = {c for c, _, _ in board}
+            for asset, ctx in zip(meta["universe"], ctxs):
+                coin = asset["name"]
+                if coin in UNIVERSE and coin not in have:
+                    mark = float(ctx["markPx"]); prev = float(ctx["prevDayPx"])
+                    board.append((coin, mark / prev - 1.0, mark))
+        except Exception as exc:
+            log(f"fallback board failed: {exc}")
     board.sort(key=lambda item: item[1], reverse=True)
     return board
 
